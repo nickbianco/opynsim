@@ -94,17 +94,16 @@ else()
         # @executable_path only makes sense on OSX, so if we use RPATH on
         # Linux we'll have to revisit.
 
-        # vis_dir_to_install_dir is most likely "../"
+        # vis_dir_to_lib_dir is most likely "../../lib" (Linux) or "../../../../../lib" (macOS app bundle)
         if (APPLE)
             set(vis_install_dir
                     "${SIMBODY_VISUALIZER_INSTALL_DIR}/simbody-visualizer.app/Contents/MacOS")
         else()
             set(vis_install_dir "${SIMBODY_VISUALIZER_INSTALL_DIR}")
         endif()
-        file(RELATIVE_PATH vis_dir_to_install_dir
+        file(RELATIVE_PATH vis_dir_to_lib_dir
                 "${vis_install_dir}"
-                "${CMAKE_INSTALL_PREFIX}")
-        set(vis_dir_to_lib_dir "${vis_dir_to_install_dir}${CMAKE_INSTALL_LIBDIR}")
+                "${CMAKE_INSTALL_FULL_LIBDIR}")
         if(APPLE)
             set_target_properties(simbody-visualizer PROPERTIES
                 INSTALL_RPATH "@executable_path/${vis_dir_to_lib_dir}"
@@ -116,12 +115,15 @@ else()
         endif()
     endif()
 
-    # SIMBODY_VISUALIZER_INSTALL_DIR is set in the root CMakeLists.txt
+    # SIMBODY_VISUALIZER_REL_INSTALL_DIR is set in the root CMakeLists.txt.
+    # Use the path relative to the install prefix (rather than the absolute
+    # SIMBODY_VISUALIZER_INSTALL_DIR) so that `cmake --install --prefix`,
+    # DESTDIR and CPack relocate the visualizer along with everything else.
     install(TARGETS simbody-visualizer
             PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE
                                 GROUP_READ GROUP_WRITE GROUP_EXECUTE
                                 WORLD_READ WORLD_EXECUTE
-            DESTINATION ${SIMBODY_VISUALIZER_INSTALL_DIR})
+            DESTINATION ${SIMBODY_VISUALIZER_REL_INSTALL_DIR})
 
     if(WIN32)
         # on Windows we also have to copy and later install the glut32.dll

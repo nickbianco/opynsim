@@ -60,6 +60,7 @@
 #include <OpenSim/Simulation/Model/StationDefinedFrame.h>
 #include <OpenSim/Simulation/SimbodyEngine/Body.h>
 #include <OpenSim/Simulation/SimbodyEngine/Coordinate.h>
+#include <OpenSim/Simulation/SimbodyEngine/CoordinateCouplerConstraint.h>
 #include <OpenSim/Simulation/SimbodyEngine/Joint.h>
 #include <OpenSim/Simulation/SimbodyEngine/WeldJoint.h>
 
@@ -236,6 +237,54 @@ namespace
     {
         appearance.set_color({0.0, 1.0, 0.0});
         appearance.set_opacity(0.3);
+    }
+
+    // updates the default values of coordinates that are coupled to `coord` by a
+    // `CoordinateCouplerConstraint`, so that the model's assembler starts from a
+    // solution that already satisfies the constraint (otherwise, it has to solve
+    // for the dependent coordinate from its stale default, which is slow)
+    void upd_default_values_of_coupled_coordinates(
+        OpenSim::Model& model, const OpenSim::Coordinate& coord)
+    {
+        for (const auto& coupler : model.getComponentList<OpenSim::CoordinateCouplerConstraint>()) {
+            const OpenSim::Array<std::string> names = coupler.getIndependentCoordinateNames();
+            if (names.findIndex(coord.getName()) == -1) {
+                continue;  // `coord` doesn't drive this coupler
+            }
+
+            const OpenSim::CoordinateSet& coordinates = model.getCoordinateSet();
+            if (not coordinates.contains(coupler.getDependentCoordinateName())) {
+                continue;  // invalid coupler (the assembler reports it)
+            }
+            OpenSim::Coordinate& dependent =
+                model.updCoordinateSet().get(coupler.getDependentCoordinateName());
+            if (dependent.getDefaultLocked()) {
+                continue;
+            }
+
+            SimTK::Vector independent_values(names.getSize());
+            bool all_found = true;
+            for (int i = 0; i < names.getSize(); ++i) {
+                if (not coordinates.contains(names[i])) {
+                    all_found = false;
+                    break;
+                }
+                independent_values[i] = coordinates.get(names[i]).getDefaultValue();
+            }
+            if (not all_found) {
+                continue;  // invalid coupler (the assembler reports it)
+            }
+            // (`scale_factor` has no public accessor)
+            const double scale_factor =
+                coupler.getPropertyByName("scale_factor").getValue<double>();
+            const double value = scale_factor * coupler.getFunction().calcValue(independent_values);
+
+            const double range_min = min(dependent.getRangeMin(), dependent.getRangeMax());
+            const double range_max = max(dependent.getRangeMin(), dependent.getRangeMax());
+            if (range_min <= value and value <= range_max) {
+                dependent.setDefaultValue(value);
+            }
+        }
     }
 }
 
@@ -1747,6 +1796,7 @@ bool osc::action_set_coordinate_value(
         //       when the caller wants to save the coordinate change
         mut_coord->setDefaultValue(new_value);
         mut_coord->setValue(mut_model.updWorkingState(), new_value);
+        upd_default_values_of_coupled_coordinates(mut_model, *mut_coord);
         initialize_model(mut_model);
         initialize_state(mut_model);
 

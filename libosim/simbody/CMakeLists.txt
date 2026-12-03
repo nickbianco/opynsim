@@ -12,7 +12,7 @@
 #-------------------------------------------------------------------------------
 cmake_minimum_required(VERSION 3.21) # Needed for install(RUNTIME_DEPENDENCY_SET ...)
 
-project(Simbody VERSION 3.9.0)
+project(Simbody VERSION 3.10.0)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 ## List of Simbody build configuration options:
@@ -37,38 +37,6 @@ endif()
 option(SIMBODY_BUILD_SHARED_LIBS
     "Build dynamic (shared) Simbody libraries. Defaults to ON or the value of BUILD_SHARED_LIBS if defined."
     ${shared_lib_default})
-
-# TODO: Remove after this version cycle?
-option(BUILD_DYNAMIC_LIBRARIES
-    "[DEPRECATED] Build dynamic (shared) Simbody libraries."
-    OFF)
-mark_as_advanced(BUILD_DYNAMIC_LIBRARIES)
-if(BUILD_DYNAMIC_LIBRARIES)
-    message(DEPRECATION "The BUILD_DYNAMIC_LIBRARIES build option is deprecated and will be \
-ignored in future versions of Simbody. Please set SIMBODY_BUILD_SHARED_LIBS=ON instead.")
-    if(NOT SIMBODY_BUILD_SHARED_LIBS)
-        set(SIMBODY_BUILD_SHARED_LIBS ON CACHE BOOL "" FORCE)
-        unset(BUILD_DYNAMIC_LIBRARIES CACHE)
-    endif()
-endif()
-
-# TODO: Remove after this version cycle?
-option(BUILD_STATIC_LIBRARIES
-    "[DEPRECATED] Build static Simbody libraries."
-    OFF)
-mark_as_advanced(BUILD_STATIC_LIBRARIES)
-if(BUILD_STATIC_LIBRARIES)
-    message(DEPRECATION "The BUILD_STATIC_LIBRARIES build option is deprecated and will be \
-ignored in future versions of Simbody. Please set SIMBODY_BUILD_SHARED_LIBS=OFF instead.")
-    if(SIMBODY_BUILD_SHARED_LIBS)
-        set(SIMBODY_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
-        unset(BUILD_STATIC_LIBRARIES CACHE)
-    endif()
-endif()
-if(BUILD_DYNAMIC_LIBRARIES AND BUILD_STATIC_LIBRARIES)
-    message(FATAL_ERROR "Simultaneous static and shared library builds are no longer supported. \
-Please see the README for instructions to produce similar builds.")
-endif()
 
 option(BUILD_VISUALIZER
     "Build and install the Simbody visualizer."
@@ -100,26 +68,9 @@ libraries like 'libns_SimTKmath.so' on Unix).")
 mark_as_advanced(BUILD_USING_NAMESPACE)
 
 option(BUILD_VERSIONED_LIBRARIES
-    "Add a version suffix to Simbody libraries (e.g. library names like 'libSimTKMath_3.8.so')"
+    "Add a version suffix to Simbody libraries (e.g. library names like 'libSimTKmath_X.Y.Z.so')"
     OFF)
 mark_as_advanced(BUILD_VERSIONED_LIBRARIES)
-
-# TODO: Remove after this version cycle?
-option(BUILD_UNVERSIONED_LIBRARIES
-    "[DEPRECATED] Opposite of BUILD_VERSIONED_LIBRARIES. Will be ignored in future versions of Simbody"
-    OFF)
-mark_as_advanced(BUILD_UNVERSIONED_LIBRARIES)
-if(BUILD_UNVERSIONED_LIBRARIES)
-    message(DEPRECATION "The BUILD_UNVERSIONED_LIBRARIES build option is deprecated and will be \
-ignored in future versions of Simbody. Please set BUILD_VERSIONED_LIBRARIES=OFF instead.")
-    set(BUILD_VERSIONED_LIBRARIES OFF CACHE BOOL "" FORCE)
-    unset(BUILD_UNVERSIONED_LIBRARIES CACHE)
-endif()
-
-if(BUILD_VERSIONED_LIBRARIES AND BUILD_UNVERSIONED_LIBRARIES)
-    message(FATAL_ERROR "Simultaneous versioned and unversioned library builds are no longer supported. \
-Please see the README for instructions to produce similar builds.")
-endif()
 
 set(SIMBODY_STATIC_LIBRARIES_POSTFIX "" CACHE STRING
     "Add a postfix to static Simbody libraries (e.g. library names like 'libSimTKMath_static.dll'). \
@@ -150,47 +101,37 @@ separated by semicolons (full paths or paths that are on the (DY)LD_LIBRARY_PATH
 mkl_sequential_dll;mkl_core_dll' to use Intel MKL on Windows).")
 mark_as_advanced(BUILD_USING_OTHER_LAPACK)
 
-### Deprecated and ignored build options:
-#----------------------------------------
-
-if(DEFINED BUILD_TESTS_AND_EXAMPLES_STATIC)
-    message(DEPRECATION "The BUILD_TESTS_AND_EXAMPLES_STATIC is deprecated. Only one set \
-of Simbody libraries are built now (shared or static is set by SIMBODY_BUILD_SHARED_LIBS), \
-and examples and tests are linked against these libraries.")
-    unset(BUILD_TESTS_AND_EXAMPLES_STATIC CACHE)
-endif()
-
-if(DEFINED BUILD_TESTS_AND_EXAMPLES_SHARED)
-    message(DEPRECATION "The BUILD_TESTS_AND_EXAMPLES_SHARED is deprecated. Only one set \
-of Simbody libraries are built now (shared or static is set by SIMBODY_BUILD_SHARED_LIBS), \
-and examples and tests are linked against these libraries.")
-    unset(BUILD_TESTS_AND_EXAMPLES_SHARED CACHE)
-endif()
-
 #-------------------------------------------------------------------------------
 
-# Check compiler version
+# Check compiler version. Simbody requires C++20; these are the oldest
+# compilers known to handle the C++20 features Simbody uses (e.g., consteval,
+# std::bit_cast, and constrained member functions). See README.md.
 if(MSVC)
-    if(MSVC_VERSION LESS 1800 OR MSVC_VERSION EQUAL 1800)
-        message(FATAL_ERROR "\nMSVC does not support C++ 2011 features, for "
-                            "example 'constexpr'. Update to at least MSVC 2015 "
-                            "or use a MinGW version on Windows.\nLook at the "
-                            "README.md for more information.\nIf you have the"
-                            " 'Visual C++ Compiler Nov 2013 CTP (CTP_Nov2013)'"
-                            " comment this test and configure normally.")
+    if(MSVC_VERSION LESS 1929)
+        message(FATAL_ERROR "\nSimbody requires C++20 support from at least "
+                            "Visual Studio 2019 version 16.11 (MSVC 19.29); "
+                            "Visual Studio 2022 or later is recommended.\nLook "
+                            "at the README.md for more information.")
     endif()
     if(SIMBODY_COVERAGE)
         message(FATAL_ERROR "Code coverage is not possible with MSVC.")
     endif()
 elseif(${CMAKE_CXX_COMPILER_ID} MATCHES "GNU")
-    set(SIMBODY_REQUIRED_GCC_VERSION 4.9.0)
+    set(SIMBODY_REQUIRED_GCC_VERSION 11)
     if (CMAKE_CXX_COMPILER_VERSION VERSION_LESS ${SIMBODY_REQUIRED_GCC_VERSION})
         message(FATAL_ERROR "GNU GCC/G++ version is too old to compile Simbody.\n"
                             "Simbody requires at least version : "
                             "${SIMBODY_REQUIRED_GCC_VERSION}")
     endif()
+elseif(${CMAKE_CXX_COMPILER_ID} STREQUAL "AppleClang")
+    set(SIMBODY_REQUIRED_APPLECLANG_VERSION 15)
+    if (CMAKE_CXX_COMPILER_VERSION VERSION_LESS ${SIMBODY_REQUIRED_APPLECLANG_VERSION})
+        message(FATAL_ERROR "Apple Clang version is too old to compile Simbody.\n"
+                            "Simbody requires at least version : "
+                            "${SIMBODY_REQUIRED_APPLECLANG_VERSION} (Xcode 15)")
+    endif()
 elseif(${CMAKE_CXX_COMPILER_ID} MATCHES "Clang")
-    set(SIMBODY_REQUIRED_CLANG_VERSION 3.4)
+    set(SIMBODY_REQUIRED_CLANG_VERSION 15)
     if (CMAKE_CXX_COMPILER_VERSION VERSION_LESS ${SIMBODY_REQUIRED_CLANG_VERSION})
         message(FATAL_ERROR "Clang version is too old to compile Simbody.\n"
                             "Simbody requires at least version : "
@@ -485,8 +426,24 @@ else()
     # global build folder
     set(SIMBODY_INCLUDE_INSTALL_DIR ${CMAKE_INSTALL_INCLUDEDIR}/simbody)
 endif()
-set(SIMBODY_VISUALIZER_INSTALL_DIR
-    ${CMAKE_INSTALL_PREFIX}/${SIMBODY_VISUALIZER_REL_INSTALL_DIR})
+if(IS_ABSOLUTE ${SIMBODY_INCLUDE_INSTALL_DIR})
+    set(SIMBODY_PKGCONFIG_INCLUDEDIR ${SIMBODY_INCLUDE_INSTALL_DIR})
+else()
+    set(SIMBODY_PKGCONFIG_INCLUDEDIR \${prefix}/${SIMBODY_INCLUDE_INSTALL_DIR})
+endif()
+if(IS_ABSOLUTE ${CMAKE_INSTALL_LIBDIR})
+    set(SIMBODY_PKGCONFIG_LIBDIR ${CMAKE_INSTALL_LIBDIR})
+else()
+    set(SIMBODY_PKGCONFIG_LIBDIR \${prefix}/${CMAKE_INSTALL_LIBDIR})
+endif()
+# The install dirs may be absolute (e.g., Nix passes absolute
+# CMAKE_INSTALL_LIBEXECDIR); don't prepend the prefix in that case.
+if(IS_ABSOLUTE "${SIMBODY_VISUALIZER_REL_INSTALL_DIR}")
+    set(SIMBODY_VISUALIZER_INSTALL_DIR "${SIMBODY_VISUALIZER_REL_INSTALL_DIR}")
+else()
+    set(SIMBODY_VISUALIZER_INSTALL_DIR
+        "${CMAKE_INSTALL_PREFIX}/${SIMBODY_VISUALIZER_REL_INSTALL_DIR}")
+endif()
 
 add_subdirectory( Platform )
 # PLATFORM_INCLUDE_DIRECTORIES now set; 'blas' and 'lapack' targets defined on Windows
@@ -589,7 +546,7 @@ endif()
 configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake/cmake_uninstall.cmake.in"
     "${CMAKE_CURRENT_BINARY_DIR}/cmake/cmake_uninstall.cmake"
-    IMMEDIATE @ONLY)
+    @ONLY)
 add_custom_target(uninstall
     "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_BINARY_DIR}/cmake/cmake_uninstall.cmake")
 
@@ -607,7 +564,7 @@ endif()
 # relocatable.
 include(CMakePackageConfigHelpers)
 configure_package_config_file(
-    ${CMAKE_SOURCE_DIR}/cmake/SimbodyConfig.cmake.in
+    ${CMAKE_CURRENT_SOURCE_DIR}/cmake/SimbodyConfig.cmake.in
     ${CMAKE_CURRENT_BINARY_DIR}/cmake/SimbodyConfigForInstall.cmake
     INSTALL_DESTINATION "${SIMBODY_CMAKE_DIR}"
     PATH_VARS # Variables to edit in the SimbodyConfig.cmake.in.
@@ -627,7 +584,7 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/cmake/SimbodyConfigForInstall.cmake
 include(CMakePackageConfigHelpers)
 write_basic_package_version_file(
     ${CMAKE_CURRENT_BINARY_DIR}/cmake/SimbodyConfigVersion.cmake
-    VERSION "${SIMBODY_VERSION}"
+    VERSION "${PROJECT_VERSION}"
     COMPATIBILITY SameMajorVersion)
 
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/cmake/SimbodyConfigVersion.cmake
@@ -637,7 +594,7 @@ install(EXPORT SimbodyTargets
     DESTINATION "${SIMBODY_CMAKE_DIR}") #optionally: COMPONENT dev
 
 # Install a sample CMakeLists.txt that uses SimbodyConfig.cmake.
-install(FILES ${CMAKE_SOURCE_DIR}/cmake/SampleCMakeLists.txt
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/cmake/SampleCMakeLists.txt
         DESTINATION ${SIMBODY_CMAKE_DIR})
 
 # Make the pkgconfig file: select the proper flags depending on the platform
@@ -649,7 +606,7 @@ else()
     set(PKGCONFIG_PLATFORM_LIBS     "-llapack -lblas -lpthread -lrt -ldl -lm")
 endif()
 
-configure_file(${CMAKE_SOURCE_DIR}/cmake/pkgconfig/simbody.pc.in
+configure_file(${CMAKE_CURRENT_SOURCE_DIR}/cmake/pkgconfig/simbody.pc.in
     ${CMAKE_CURRENT_BINARY_DIR}/cmake/pkgconfig/simbody.pc @ONLY)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/cmake/pkgconfig/simbody.pc
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig/)

@@ -14,6 +14,7 @@
 #include <liboscar/maths/math_helpers.h>
 #include <OpenSim/Common/AbstractProperty.h>
 #include <OpenSim/Common/Constant.h>
+#include <OpenSim/Common/LinearFunction.h>
 #include <OpenSim/Simulation/Model/Model.h>
 #include <OpenSim/Simulation/Model/StationDefinedFrame.h>
 #include <OpenSim/Simulation/SimbodyEngine/BallJoint.h>
@@ -824,4 +825,45 @@ TEST(OpenSimActions, ActionSetCoordinateLockedAndSave_EnsuresValueCanBeEditedAft
 
     ASSERT_EQ(coordinate.getValue(state), new_value)
         << "This should be updated, if it isn't the unlocking might be causing issues?";
+}
+
+TEST(OpenSimActions, ActionSetCoordinateValue_UpdatesDefaultValueOfCoupledCoordinate)
+{
+    // Setting a coordinate that drives a `CoordinateCouplerConstraint` should also
+    // update the dependent coordinate's default value, so that the assembler starts
+    // from a solution that already satisfies the constraint.
+
+    opyn::init();
+
+    UndoableModelStatePair model;
+    auto& body = opyn::add_body(
+        model.upd_model(), "head", 1.0, SimTK::Vec3{0.0}, SimTK::Inertia{SimTK::Vec3{1.0}});
+    auto& ball = opyn::add_joint<OpenSim::BallJoint>(
+        model.upd_model(),
+        "ball",
+        model.upd_model().getGround(),
+        SimTK::Vec3{0.0, 1.0, 0.0},
+        SimTK::Vec3{0.0},
+        body,
+        SimTK::Vec3{0.0, -1.0, 0.0},
+        SimTK::Vec3{0.0});
+    const auto& independent = ball.getCoordinate(OpenSim::BallJoint::Coord::Rotation1X);
+    const auto& dependent = ball.getCoordinate(OpenSim::BallJoint::Coord::Rotation2Y);
+
+    auto& constraint =
+        opyn::add_constraint<OpenSim::CoordinateCouplerConstraint>(model.upd_model());
+    OpenSim::Array<std::string> independent_names;
+    independent_names.append(independent.getName());
+    constraint.setIndependentCoordinateNames(independent_names);
+    constraint.setDependentCoordinateName(dependent.getName());
+    constraint.setFunction(OpenSim::LinearFunction(0.5, 0.0));
+
+    opyn::finalize_connections(model.upd_model());
+    opyn::initialize_model(model.upd_model());
+    opyn::initialize_state(model.upd_model());
+
+    ASSERT_TRUE(action_set_coordinate_value(model, independent, 0.4));
+
+    ASSERT_DOUBLE_EQ(dependent.getDefaultValue(), 0.2);
+    ASSERT_NEAR(dependent.getValue(model.get_state()), 0.2, 1e-6);
 }

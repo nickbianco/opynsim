@@ -297,6 +297,25 @@ Don't use them. Sorry, can't use the DEPRECATED_14 macro here! */
 #define OVERRIDE_11 override
 #define FINAL_11 final
 
+/* -------------------------------------------------------------------------- *
+ *                           SimTK_NODISCARD                                  *
+ * -------------------------------------------------------------------------- */
+/** Warn if a caller fails to capture or use the return value of a method.
+    Primarily used on pure evaluation methods whose names resemble in-place
+    action verbs (e.g., normalize(), invert(), transpose()). **/
+#if defined(SWIG) || defined(DOXYGEN)
+    #define SimTK_NODISCARD
+#elif defined(__cplusplus) && \
+      ((__cplusplus >= 201703L) || \
+       (defined(_MSVC_LANG) && _MSVC_LANG >= 201703L))
+    #define SimTK_NODISCARD [[nodiscard]]
+#elif defined(__clang__) || defined(__GNUC__)
+    #define SimTK_NODISCARD __attribute__((warn_unused_result))
+#else
+    #define SimTK_NODISCARD
+#endif
+
+
 namespace SimTK {
 
 
@@ -705,7 +724,7 @@ template<> struct XorOpType<FalseType,TrueType>  {typedef TrueType  Result;};
 template<> struct XorOpType<TrueType, FalseType> {typedef TrueType  Result;};
 template<> struct XorOpType<TrueType, TrueType>  {typedef FalseType Result;};
 
-/** Compile-time type test: is this one of the built-in integral types?. **/
+/** Compile-time type test: is this one of the built-in integral types? **/
 template <class T> struct IsIntegralType {
     /** This typedef is TrueType if the template type T is an integral type;
     otherwise it is FalseType. **/
@@ -736,7 +755,7 @@ SimTK_SPECIALIZE_INTEGRAL_TYPE(unsigned long);
 SimTK_SPECIALIZE_INTEGRAL_TYPE(long long);
 SimTK_SPECIALIZE_INTEGRAL_TYPE(unsigned long long);
 
-/** Compile-time type test: is this one of the built-in floating point types?. **/
+/** Compile-time type test: is this one of the built-in floating point types? **/
 template <class T> struct IsFloatingType {
     /** This typedef is TrueType if the template type T is a floating point type;
     otherwise it is FalseType. **/
@@ -754,7 +773,7 @@ types to specialize the IsFloatingType struct template for those types. **/
 SimTK_SPECIALIZE_FLOATING_TYPE(float); 
 SimTK_SPECIALIZE_FLOATING_TYPE(double); 
 
-/** Compile-time type test: is this the void type?. **/
+/** Compile-time type test: is this the void type? **/
 template <class T> struct IsVoidType {
     /** This typedef is TrueType if the template type T is "void";
     otherwise it is FalseType. **/
@@ -846,7 +865,7 @@ inline std::string decodeXMLTypeName(const std::string& xmlTypeName)
 
 /** Obtain human-readable and XML-usable names for arbitrarily-complicated
 C++ types. Three methods `name()`, `namestr()`, and `xmlstr()` are provided
-giving respectively the compiler-dependent output from `typeid(T).%name()`, 
+giving respectively the compiler-dependent output from `typeid(T).name()`, 
 a canonicalized human-readable string, and the canonicalized string with
 XML-forbidden angle brackets replaced by curly braces. The default 
 implementation is usable for most types, but if you don't like the result you 
@@ -861,7 +880,7 @@ The output of `namestr()` is typically used for error messages and testing;
 `xmlstr()` is used for type tags in XML for use in deserializing. **/
 template <class T> struct NiceTypeName {
     /** The default implementation of name() here returns the raw result from
-    `typeid(T).%name()` which will be fast but may be a mangled name in some 
+    `typeid(T).name()` which will be fast but may be a mangled name in some 
     compilers (gcc and clang included). **/
     static const char* name() {return typeid(T).name();}
     /** The default implementation of namestr() attempts to return a nicely

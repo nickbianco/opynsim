@@ -861,7 +861,9 @@ void testTouchdownAndLiftoff()
     auto createCable =
         [&](const std::function<ContactGeometry*()>& createSurface,
             const Transform& X_BS,
-            const Transform& sceneOffset)
+            const Transform& sceneOffset,
+            bool useWarmStart            = true,
+            const Vec3& contactPointHint = Vec3(NaN))
     {
         // Mobilizer for path origin.
         MobilizedBody::Translation cableOriginBody(
@@ -885,11 +887,20 @@ void testTouchdownAndLiftoff()
             Vec3{0.});
         cable.setCurveSegmentAccuracy(1e-12);
         cable.setSmoothnessTolerance(1e-6);
+        cable.setUseWarmStart(useWarmStart);
 
-        cable.addObstacle(
-            matter.Ground(),
-            sceneOffset.compose(X_BS),
-            std::shared_ptr<ContactGeometry>(createSurface()));
+        if (contactPointHint.isFinite()) {
+            cable.addObstacle(
+                matter.Ground(),
+                sceneOffset.compose(X_BS),
+                std::shared_ptr<ContactGeometry>(createSurface()),
+                contactPointHint);
+        } else {
+            cable.addObstacle(
+                matter.Ground(),
+                sceneOffset.compose(X_BS),
+                std::shared_ptr<ContactGeometry>(createSurface()));
+        }
     };
 
     // Create a cable with a torus obstacle.
@@ -916,6 +927,19 @@ void testTouchdownAndLiftoff()
         Transform(Vec3{0., -2., 0.}),
         Transform(Vec3(0., -6., 0.)));
 
+    // Create a cable with a sphere obstacle, this time using a contact point
+    // hint and no warm start. Without a warm start the path is recomputed from
+    // the contact point hint at every realization, so liftoff is detected anew
+    // each time the cable is out of contact. This is the configuration in which
+    // a lifted curve segment is most likely to report a tracking point that is
+    // still on the obstacle's surface rather than on the cable.
+    createCable(
+        [&]() { return new ContactGeometry::Sphere(1.5); },
+        Transform(Vec3{0., -1.5, 0.}),
+        Transform(Vec3(0., -10., 0.)),
+        false,
+        Vec3(0., 1.5, 0.));
+
     // Optionally visualize the system.
     system.setUseUniformBackground(true); // no ground plane in display
     std::unique_ptr<Visualizer> viz(show ? new Visualizer(system) : nullptr);
@@ -933,7 +957,7 @@ void testTouchdownAndLiftoff()
     State s = system.getDefaultState();
 
     SimTK_ASSERT1_ALWAYS(
-        cables.getNumCables() == 4,
+        cables.getNumCables() == 5,
         "Unexpected number of cables (=%i)",
         cables.getNumCables());
 
@@ -971,6 +995,51 @@ void testTouchdownAndLiftoff()
                 expectedContactStatus,
                 gotContactStatus,
                 angle);
+
+            // The decorative path points must be finite, whether or not the
+            // obstacle is in contact with the cable.
+            int numPoints = 0;
+            auto assertPointIsFinite = [&](Vec3 point_G) {
+                SimTK_ASSERT2_ALWAYS(point_G.isFinite(),
+                    "Cable %i produced a non-finite decorative path point at "
+                    "yCoord = %f", cableIx, yCoord);
+                ++numPoints;
+            };
+            cables.getCable(cableIx).calcDecorativePathPoints(s,
+                assertPointIsFinite);
+
+            // The number of resampled points should remain the same, whether
+            // or not the obstacle is in contact with the cable.
+            constexpr int numSamples = 5;
+            numPoints = 0;
+            Array_<Vec3> resampledPoints;
+            cables.getCable(cableIx).calcResampledDecorativePathPoints(s,
+                numSamples, [&](Vec3 point_G) {
+                    assertPointIsFinite(point_G);
+                    resampledPoints.push_back(point_G);
+                });
+            SimTK_ASSERT3_ALWAYS(numPoints == numSamples + 2,
+                "Cable %i expected %i resampled decorative path points, but "
+                "got %i", cableIx, numSamples + 2, numPoints);
+
+            // Each cable spans a single obstacle, so when that obstacle is out
+            // of contact the cable is straight: every resampled point must lie
+            // on the line connecting the origin and termination point.
+            if (!gotContactStatus) {
+                const Vec3 origin_G      = resampledPoints.front();
+                const Vec3 line_G        = resampledPoints.back() - origin_G;
+                const Real lineLengthSqr = line_G.normSqr();
+                for (const Vec3& point_G : resampledPoints) {
+                    const Real t =
+                        dot(point_G - origin_G, line_G) / lineLengthSqr;
+                    const Real distanceFromCable =
+                        (point_G - (origin_G + t * line_G)).norm();
+                    SimTK_ASSERT3_ALWAYS(distanceFromCable < 1e-9,
+                        "Cable %i resampled decorative path point lies %g off "
+                        "the cable at yCoord = %f",
+                        cableIx, distanceFromCable, yCoord);
+                }
+            }
         }
 
         if (viz) {
@@ -1304,47 +1373,279 @@ void testUseWarmStart() {
     // the same regardless of the default angle since the path solver should
     // always compute the path from the same initial point (i.e., the contact
     // hint).
-    auto calcInitialCurvePoint = [](bool useWarmStart, Real defaultAngle)
-            -> Vec3 {
+    struct PathSolution {
+        Vec3 initialCurvePoint;
+        Real cableLength;
+    };
+    auto calcPathSolution = [](bool useWarmStart, Real defaultAngle)
+            -> PathSolution {
         PendulumSystem pendulumSystem(useWarmStart, defaultAngle);
         State s = pendulumSystem.getDefaultState();
         pendulumSystem.realizePosition(s);
         pendulumSystem.setPendulumAngle(s, 2.0*SimTK::Pi);
         pendulumSystem.realizePosition(s);
-        return pendulumSystem.getInitialCurvePoint(s);
+        return {pendulumSystem.getInitialCurvePoint(s),
+                pendulumSystem.getCableLength(s)};
     };
 
 
     // Warm start enabled. The path should have converged to similar solutions,
     // but on opposite sides of the ellipsoid obstacle, so the initial wrap
     // points should have equal magnitude but opposite sign in the x-direction
-    // and have equal y-components. The z-components should be zero.
+    // and have equal y-components. The z-components should be zero, and the
+    // two paths should be of equal length.
     const Real tol = 1e-5;
     {
-        auto firstPoint = calcInitialCurvePoint(true, 0.05*SimTK::Pi);
-        auto secondPoint = calcInitialCurvePoint(true, 1.95*SimTK::Pi);
-        SimTK_ASSERT_ALWAYS(std::abs(firstPoint[0] + secondPoint[0]) < tol,
+        auto first = calcPathSolution(true, 0.05*SimTK::Pi);
+        auto second = calcPathSolution(true, 1.95*SimTK::Pi);
+        SimTK_ASSERT_ALWAYS(
+            std::abs(first.initialCurvePoint[0]
+                     + second.initialCurvePoint[0]) < tol,
             "Warm start enabled: x-components of the initial wrap points "
             "should have equal magnitude but opposite sign, but they do not.");
-        SimTK_ASSERT_ALWAYS(std::abs(firstPoint[1] - secondPoint[1]) < tol,
+        SimTK_ASSERT_ALWAYS(
+            std::abs(first.initialCurvePoint[1]
+                     - second.initialCurvePoint[1]) < tol,
              "Warm start enabled: y-components of the initial wrap points "
              "should be equal, but they are not.");
-        SimTK_ASSERT_ALWAYS(std::abs(firstPoint[2]) < tol &&
-                            std::abs(secondPoint[2]) < tol,
+        SimTK_ASSERT_ALWAYS(std::abs(first.initialCurvePoint[2]) < tol &&
+                            std::abs(second.initialCurvePoint[2]) < tol,
             "Warm start enabled: z-components of the initial wrap points "
             "should be zero, but they are not.");
+        SimTK_ASSERT2_ALWAYS(
+            std::abs(first.cableLength - second.cableLength) < tol,
+            "Warm start enabled: the two paths wrap opposite sides of the "
+            "obstacle and should be of equal length, but they are %g and %g.",
+            first.cableLength,
+            second.cableLength);
     }
 
     // Warm start disabled. The curve points should be equal since the path
     // solver should be computing the path from the same initial point (i.e.,
     // the contact hint) in both case.
     {
-        auto firstPoint = calcInitialCurvePoint(false, 0.05*SimTK::Pi);
-        auto secondPoint = calcInitialCurvePoint(false, 1.95*SimTK::Pi);
-        SimTK_ASSERT_ALWAYS((firstPoint - secondPoint).norm() < tol,
+        auto first = calcPathSolution(false, 0.05*SimTK::Pi);
+        auto second = calcPathSolution(false, 1.95*SimTK::Pi);
+        SimTK_ASSERT_ALWAYS(
+            (first.initialCurvePoint - second.initialCurvePoint).norm() < tol,
             "Warm start disabled: initial wrap points do not match.");
+        SimTK_ASSERT2_ALWAYS(
+            std::abs(first.cableLength - second.cableLength) < tol,
+            "Warm start disabled: the paths are computed from the same initial "
+            "point and should be of equal length, but they are %g and %g.",
+            first.cableLength,
+            second.cableLength);
     }
 }
+
+/** CableSpan tangential alignment test.
+
+Test that the straight line segments of the path are aligned with the tangent
+vectors of curve geodesics at the contact points. CableSpan will attempt to
+initialize geodesics so that tangent vectors are aligned with straight line
+segments, and path smoothness includes misalignment of the tangent vectors with
+straight line segments to prevent solutions where a path "folds" back on itself,
+where the dot(e, n) and dot(e, b) components of the path error vector are zero
+but the straight line segment runs in the opposite direction of the geodesic
+tangent. **/
+void testTangentialAlignment() {
+
+    // Calculate the angle between a straight line segment and the geodesic
+    // tangent it meets.
+    auto calcMaxAlignmentError = [](const State& s,
+                                    const CableSpan& cable,
+                                    const Vec3& origin,
+                                    const Vec3& termination) -> Real
+    {
+        const CableSpanObstacleIndex ix(0);
+        if (!cable.isInContactWithObstacle(s, ix)) {
+            return NaN;
+        }
+        const Transform X_GP = cable.calcCurveSegmentInitialFrenetFrame(s, ix);
+        const Transform X_GQ = cable.calcCurveSegmentFinalFrenetFrame(s, ix);
+
+        // Decomposing e in the Frenet frame, the component along the tangent
+        // is the cosine of the angle and the magnitude of the remainder is
+        // its sine. The tangent is the X axis of the Frenet frame.
+        auto calcAngle = [](const UnitVec3& e, const Transform& X) -> Real
+        {
+            return std::atan2(cross(e, X.x()).norm(), dot(e, X.x()));
+        };
+        return std::max(
+            calcAngle(UnitVec3(X_GP.p() - origin), X_GP),
+            calcAngle(UnitVec3(termination - X_GQ.p()), X_GQ));
+    };
+
+    const Real smoothnessTolerance = 1e-8;
+
+    // Counters used to confirm the sweep below is not vacuous.
+    int numInContact        = 0;
+    int numConvergedAligned  = 0;
+    int numLargeAlignmentError = 0;
+
+    // For each algorithm, sweep across a range of gaps, attachment point
+    // separations, and contact point hints.
+    std::vector<CableSpanAlgorithm> algorithms =
+        {CableSpanAlgorithm::Scholz2015, CableSpanAlgorithm::MinimumLength};
+    std::vector<Real> gaps = {0.02, 0.1, 0.5, 2.0};
+    std::vector<Real> separations = {20., 60., 100., 150.};
+    std::vector<Real> hints = {0., 45., 90., 135., 180., 225., 270., 315.};
+
+    // For each configuration, check that the reported smoothness matches the
+    // measured alignment error, and that a path reported as converged is
+    // actually aligned.
+    for (CableSpanAlgorithm algorithm : algorithms) {
+    for (Real gap : gaps) {
+    for (Real separationDeg : separations) {
+    for (Real hintDeg : hints) {
+
+        const Real radius     = 1.;
+        const Real halfAngle  = separationDeg / 2. / 180. * Pi;
+        const Real hintAngle  = hintDeg / 180. * Pi;
+        const Real attachment = radius + gap;
+
+        const Vec3 origin(
+            attachment * std::sin(-halfAngle),
+            attachment * std::cos(halfAngle),
+            0.);
+        const Vec3 termination(
+            attachment * std::sin(halfAngle),
+            attachment * std::cos(halfAngle),
+            0.);
+        // Nudged out of the plane of the attachment points to
+        // avoid an exactly degenerate initial path.
+        const Vec3 hint(
+            radius * std::sin(hintAngle),
+            radius * std::cos(hintAngle),
+            1e-3);
+
+        MultibodySystem system;
+        SimbodyMatterSubsystem matter(system);
+        CableSubsystem cables(system);
+
+        CableSpan cable(
+            cables,
+            matter.Ground(),
+            origin,
+            matter.Ground(),
+            termination);
+        cable.addObstacle(
+            matter.Ground(),
+            Transform(),
+            std::shared_ptr<ContactGeometry>(
+                new ContactGeometry::Sphere(radius)),
+            hint);
+        cable.setCurveSegmentAccuracy(1e-12);
+        cable.setSmoothnessTolerance(smoothnessTolerance);
+        cable.setSolverMaxIterations(200);
+        cable.setAlgorithm(algorithm);
+
+        system.realizeTopology();
+        State s = system.getDefaultState();
+        system.realize(s, Stage::Position);
+
+        const Real measuredAngle = calcMaxAlignmentError(
+            s, cable, origin, termination);
+
+        // Hints far from the attachment points can leave the cable
+        // clear of the obstacle, which is correct behavior and
+        // leaves nothing to check.
+        if (isNaN(measuredAngle)) {
+            continue;
+        }
+        ++numInContact;
+
+        // The reported smoothness must be the actual alignment error.
+        const Real reportedSmoothness = cable.getSmoothness(s);
+        SimTK_ASSERT4_ALWAYS(
+            std::abs(reportedSmoothness - measuredAngle) < 1e-9,
+            "Reported smoothness (%g) does not match the measured "
+            "alignment error (%g) for gap=%g, hint=%g deg",
+            reportedSmoothness,
+            measuredAngle,
+            gap,
+            hintDeg);
+        if (measuredAngle > 1.) {
+            ++numLargeAlignmentError;
+        }
+
+        // A path reported as converged must be aligned.
+        if (reportedSmoothness < smoothnessTolerance) {
+            SimTK_ASSERT3_ALWAYS(
+                measuredAngle < smoothnessTolerance,
+                "A path was reported as converged while "
+                "misaligned by %g rad, for gap=%g, hint=%g deg",
+                measuredAngle,
+                gap,
+                hintDeg);
+            ++numConvergedAligned;
+        }
+
+    }}}}
+
+    SimTK_ASSERT_ALWAYS(numInContact > 0,
+        "No configuration in the tangential alignment test made contact with "
+        "the obstacle; the test is vacuous.");
+    SimTK_ASSERT_ALWAYS(numConvergedAligned > 0,
+        "No configuration in the tangential alignment test produced a "
+        "converged, aligned path; the test is vacuous.");
+    SimTK_ASSERT_ALWAYS(numLargeAlignmentError > 0,
+        "No configuration in the tangential alignment test ended up badly "
+        "misaligned, so the smoothness check was never exercised on a folded "
+        "path.");
+}
+
+
+/** CableSpan initial liftoff test.
+
+Test that the CableSpan path initialization algorithm, which will attempt to
+place a contact point on the obstacle surface based on a contact hint, does not
+prevent the cable from lifting off the obstacle when the straight line between
+the attachment points clears the obstacle. **/
+void testInitialLiftoff() {
+    const Vec3 origin(3.14, 0., 0.);
+    const Vec3 termination(1.44, -0.48, 0.);
+    const Vec3 hint(0.93, -0.37, -0.01);
+    const Real expectedLength = (termination - origin).norm();
+    std::vector<CableSpanAlgorithm> algorithms =
+        {CableSpanAlgorithm::Scholz2015, CableSpanAlgorithm::MinimumLength};
+
+    for (CableSpanAlgorithm algorithm : algorithms) {
+        MultibodySystem system;
+        SimbodyMatterSubsystem matter(system);
+        CableSubsystem cables(system);
+
+        CableSpan cable(
+            cables,
+            matter.Ground(),
+            origin,
+            matter.Ground(),
+            termination);
+        cable.addObstacle(
+            matter.Ground(),
+            Transform(),
+            std::shared_ptr<ContactGeometry>(new ContactGeometry::Sphere(1.)),
+            hint);
+        cable.setCurveSegmentAccuracy(1e-12);
+        cable.setSmoothnessTolerance(1e-8);
+        cable.setSolverMaxIterations(200);
+        cable.setAlgorithm(algorithm);
+
+        system.realizeTopology();
+        State s = system.getDefaultState();
+        system.realize(s, Stage::Position);
+
+        SimTK_ASSERT_ALWAYS(
+            !cable.isInContactWithObstacle(s, CableSpanObstacleIndex(0)),
+            "Cable wraps an obstacle that its straight line path clears");
+        SimTK_ASSERT2_ALWAYS(
+            std::abs(cable.calcLength(s) - expectedLength) < 1e-9,
+            "Cable length (%f) does not match the unobstructed length (%f)",
+            cable.calcLength(s),
+            expectedLength);
+    }
+}
+
 
 int main()
 {
@@ -1356,4 +1657,6 @@ int main()
     testSolverOptimum();
     testRobustInitialPath();
     testUseWarmStart();
+    testTangentialAlignment();
+    testInitialLiftoff();
 }

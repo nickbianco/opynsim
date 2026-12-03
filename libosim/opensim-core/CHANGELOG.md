@@ -55,7 +55,12 @@ The property `moment_arm_threshold` has been removed, and the methods `get/setMo
   referenced `libgfortran`/`libquadmath` by the absolute path those libraries had on the build
   machine, so `MocoStudy.solve()` failed with "Plugin 'ipopt' is not found" on any macOS machine
   without GCC installed at that prefix (#4447).
-
+- Added the `mirror_axis` property to `EllipsoidJoint`, which mirrors the joint about the plane normal to the given axis ('x', 'y', or 'z') of the parent frame. This is useful for constructing a left-side joint from the description of its right-side counterpart (or vice versa). (#4475)
+- Fixed several discarded calls to `SimTK::Vec3::normalize()`, which returns a normalized copy rather than normalizing in place and so had no effect. `CustomJoint` kinematics may change slightly for models read from the pre-4.0 `TransformAxis` format, and `CMC_Task::setDirection_0()`/`setDirection_1()` now normalize their argument as documented. (#4475)
+- Added `TableUtilities::findNonFiniteElements()` and `TableUtilities::hampel()` for locating the non-finite and outlying elements of a `TimeSeriesTable`, and `DataTable::removeRows()` for removing a set of rows simultaneously. (#4477)
+- `PolynomialPathFitter` now screens the sampled path lengths and moment arms for non-finite values and for outliers, applying a Hampel filter to the samples drawn around each time point, replacing the inconsistent standard deviation approach. In addition, samples near coordinate bounds are now reflected back into the acceptable range, avoiding unnecessary sample rejection by the Hampel filter. (#4478)
+- `PolynomialPathFitter` now distributes coordinate sampling and polynomial fitting across threads using an atomic work index rather than dividing the work into fixed contiguous blocks to better load balance work. (#4479)
+- Fixed a bug where changes to the parent-frame location of a `PathWrapPoint` parent-frame did not invalidate the point's ground-frame location stored in the `Point` cache. This fixes an issue where a `GeometryPath` with two or more wrapping obstacles could produce moment arms about unexpected coordinates (e.g., pelvis rotational coordinates) due to outdated path point position information. Note: this change also fixes related issues with path length calculations, so muscle paths with two or more wrapping obstacles may see small changes in length. (#4485)
 
 v4.6
 ====
